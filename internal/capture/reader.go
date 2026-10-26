@@ -1,0 +1,153 @@
+package capture
+
+import (
+	"fmt"
+	"io"
+	"os"
+	"time"
+)
+
+const maxCapturedLength = 16 << 20 // 16 MiB per packet, defensive cap
+
+// Record is one capture packet plus the metadata needed to rewrite it.
+type Record struct {
+	Timestamp      time.Time
+	CapturedLength uint32
+	OriginalLength uint32
+	LinkType       uint32
+	InterfaceID    uint32
+	Data           []byte
+}
+
+// Reader yields capture records incrementally.
+type Reader interface {
+	Header() Header
+	Next() (*Record, error)
+	Close() error
+}
+
+type pcapReader struct {
+	r      io.Reader
+	closer io.Closer
+	hdr    Header
+}
+
+// OpenReader opens a capture file or stdin ("-").
+func OpenReader(path string) (Reader, error) {
+	if path == "-" {
+		return NewReader(os.Stdin)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	r, err := NewReader(f)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	r.(*pcapReader).closer = f
+	return r, nil
+}
+
+// NewReader starts an incremental classic PCAP reader from r.
+func NewReader(r io.Reader) (Reader, error) {
+	var magic [4]byte
+	if _, err := io.ReadFull(r, magic[:]); err != nil {
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return nil, ErrTruncated
+		}
+		return nil, err
+	}
+
+	format, order, nano, err := parseMagic(magic)
+	if err != nil {
+		return nil, err
+	}
+	if format != FormatPCAP {
+		return nil, fmt.Errorf("%w: %s", ErrUnsupported, format)
+	}
+
+	rest := make([]byte, 20)
+	if _, err := io.ReadFull(r, rest); err != nil {
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return nil, ErrTruncated
+		}
+		return nil, err
+	}
+
+	hdr := Header{
+		Format:       FormatPCAP,
+		ByteOrder:    order,
+		Nanosecond:   nano,
+		VersionMajor: order.Uint16(rest[0:2]),
+		VersionMinor: order.Uint16(rest[2:4]),
+		ThisZone:     int32(order.Uint32(rest[4:8])),
+		SigFigs:      order.Uint32(rest[8:12]),
+		SnapLen:      order.Uint32(rest[12:16]),
+		Network:      order.Uint32(rest[16:20]),
+	}
+	if hdr.VersionMajor != 2 {
+		return nil, fmt.Errorf("capture: unsupported pcap version %d.%d", hdr.VersionMajor, hdr.VersionMinor)
+	}
+
+	return &pcapReader{r: r, hdr: hdr}, nil
+}
+
+func (p *pcapReader) Header() Header { return p.hdr }
+
+func (p *pcapReader) Next() (*Record, error) {
+	var hdr [16]byte
+	if _, err := io.ReadFull(p.r, hdr[:]); err != nil {
+		if err == io.EOF {
+			return nil, io.EOF
+		}
+		if err == io.ErrUnexpectedEOF {
+			return nil, ErrTruncated
+		}
+		return nil, err
+	}
+
+	order := p.hdr.ByteOrder
+	tsSec := order.Uint32(hdr[0:4])
+	tsFrac := order.Uint32(hdr[4:8])
+	inclLen := order.Uint32(hdr[8:12])
+	origLen := order.Uint32(hdr[12:16])
+
+	if inclLen > maxCapturedLength {
+		return nil, fmt.Errorf("%w: captured length %d exceeds %d", ErrInvalidRecord, inclLen, maxCapturedLength)
+	}
+
+	var nsec int64
+	if p.hdr.Nanosecond {
+		nsec = int64(tsFrac)
+	} else {
+		nsec = int64(tsFrac) * int64(time.Microsecond)
+	}
+	if nsec < 0 || nsec >= int64(time.Second) {
+		return nil, fmt.Errorf("%w: timestamp fraction %d", ErrInvalidRecord, tsFrac)
+	}
+
+	data := make([]byte, inclLen)
+	if _, err := io.ReadFull(p.r, data); err != nil {
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return nil, ErrTruncated
+		}
+		return nil, err
+	}
+
+	return &Record{
+		Timestamp:      time.Unix(int64(tsSec), nsec).UTC(),
+		CapturedLength: inclLen,
+		OriginalLength: origLen,
+		LinkType:       p.hdr.Network,
+		Data:           data,
+	}, nil
+}
+
+func (p *pcapReader) Close() error {
+	if p.closer != nil {
+		return p.closer.Close()
+	}
+	return nil
+}
