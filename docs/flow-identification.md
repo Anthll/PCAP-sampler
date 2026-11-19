@@ -22,8 +22,8 @@ Example:
 | Other IP | IP version, protocol identifier, source address, destination address |
 | Non-IP Ethernet | Link-layer context, source MAC, destination MAC, EtherType |
 
-Detector order (later phases): TCP, UDP, other IP protocol, Ethernet.
+Detector order: TCP, UDP, other IP protocol, Ethernet.
 
 ## Unclassifiable packets
 
-If a packet cannot be classified at the current layer, try a lower-layer key (for example TCP without ports may fall back to IP addresses and protocol, then to Ethernet). If no key can be produced, drop the packet and account for it in reporting.
+If a packet cannot be classified at the current layer, try a lower-layer key (for example TCP without ports may fall back to IP addresses and protocol, then to Ethernet). If the bytes are malformed or truncated, or no key can be produced, drop the packet and account for it in the reserved `__summary__` report row. Non-initial fragments are classified using IP addresses and protocol because transport ports are unavailable.

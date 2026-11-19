@@ -7,7 +7,7 @@ type Registry struct {
 	detectors []FlowDetector
 }
 
-// NewRegistry returns an empty registry. Detectors are added in later phases.
+// NewRegistry returns a registry with detectors in documented priority order.
 func NewRegistry(detectors ...FlowDetector) *Registry {
 	copied := make([]FlowDetector, len(detectors))
 	copy(copied, detectors)

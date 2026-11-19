@@ -6,3 +6,24 @@ import "github.com/Anthll/PCAP-sampler/internal/decode"
 type FlowDetector interface {
 	Detect(packet *decode.DecodedPacket) (FlowKey, bool)
 }
+
+// KeyFromDecoded converts the decoder's validated fields into a directional key.
+func KeyFromDecoded(packet *decode.DecodedPacket) (FlowKey, bool) {
+	if packet == nil || packet.Category == "" {
+		return FlowKey{}, false
+	}
+	var typ FlowType
+	switch packet.Category {
+	case "tcp":
+		typ = FlowTypeTCP
+	case "udp":
+		typ = FlowTypeUDP
+	case "ip":
+		typ = FlowTypeIP
+	case "ethernet":
+		typ = FlowTypeEthernet
+	default:
+		return FlowKey{}, false
+	}
+	return FlowKey{Type: typ, SrcAddr: packet.SrcAddr, DstAddr: packet.DstAddr, SrcPort: packet.SrcPort, DstPort: packet.DstPort, Protocol: packet.Protocol, IPVersion: packet.IPVersion}, true
+}

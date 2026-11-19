@@ -44,13 +44,13 @@ The initial flow-key policy is:
 
 | Packet category | Flow key |
 |---|---|
-| TCP | canonical endpoint pair, TCP protocol(destination port) |
-| UDP | canonical endpoint pair, UDP protocol |
+| TCP | directional source/destination endpoints, TCP protocol |
+| UDP | directional source/destination endpoints, UDP protocol |
 | Other protocols | source and destination addresses, protocol identifier |
 | Non-IP Ethernet | Capture link-layer context, canonical MAC endpoint pair, EtherType |
 | Unsupported or malformed packets | Explicit fallback classification or unsupported-packet handling |
 
-For TCP and UDP, use bidirectional flows. Canonicalize the two endpoints so traffic from A to B and B to A have their own sampling budgets. Each endpoint includes its address and, where applicable, transport port. Include IP version and protocol in the key so unrelated traffic is not merged.
+For TCP and UDP, each direction is a separate flow. Do not canonicalize the endpoints. Each endpoint includes its address and, where applicable, transport port. Include IP version and protocol in the key so unrelated traffic is not merged.
 
 For non-TCP/UDP IP traffic, include the IP protocol identifier so ICMP and other protocols between the same addresses remain distinct.
 
@@ -136,7 +136,7 @@ A different protocol or port produces a different flow key.
 
 The packet decoder, flow detection, sampling engine, capture I/O, and reporting layers should remain separate so protocol support can grow without changing the sampling policy.
 
-**NOTE: OUTPUTS (PCAP/PCAPNG, CSV) NEED TO BE CONSTANTLY CONSTRUCTED/MAINTAINED THROUGH THE PROCESS (not in the end) TO PREVENT THEM LACKING WHEN USER INTERRUPTS THE EXECUTION FROM COMMAND LINE**
+Outputs are constructed throughout processing. The capture writer is flushed after retained packets and the CSV report is atomically refreshed after flow updates, so an interrupt leaves the latest usable snapshot.
 
 ## 5. Go Libraries and Dependencies
 

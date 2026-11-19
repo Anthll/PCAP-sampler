@@ -17,15 +17,17 @@ var (
 	ErrMissingOutput = errors.New("missing required flag: --output")
 	ErrMissingReport = errors.New("missing required flag: --report")
 	ErrInvalidLimit  = errors.New("--limit must be greater than 0")
+	ErrInvalidFormat = errors.New("--output-format must be pcap or pcapng")
 	ErrSamePath      = errors.New("--input and --output must not refer to the same file")
 )
 
 // Config holds command-line options for pcap-sampler.
 type Config struct {
-	Input  string
-	Output string
-	Report string
-	Limit  int
+	Input        string
+	Output       string
+	Report       string
+	Limit        int
+	OutputFormat string
 }
 
 // Parse reads flags from args. When args is nil, os.Args[1:] is used.
@@ -45,6 +47,7 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	fs.StringVar(&cfg.Output, "output", "", "sampled capture output path")
 	fs.StringVar(&cfg.Report, "report", "", "CSV report output path")
 	fs.IntVar(&cfg.Limit, "limit", DefaultLimit, "maximum retained packets per flow")
+	fs.StringVar(&cfg.OutputFormat, "output-format", "pcapng", "output capture format: pcapng or pcap")
 
 	fs.Usage = func() {
 		fmt.Fprintf(output, "Usage of pcap-sampler:\n")
@@ -74,6 +77,10 @@ func (c Config) Validate() error {
 	}
 	if c.Limit <= 0 {
 		return ErrInvalidLimit
+	}
+	c.OutputFormat = strings.ToLower(strings.TrimSpace(c.OutputFormat))
+	if c.OutputFormat != "pcap" && c.OutputFormat != "pcapng" {
+		return ErrInvalidFormat
 	}
 	if sameFile(c.Input, c.Output) {
 		return ErrSamePath

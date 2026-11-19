@@ -36,7 +36,7 @@ func (f Format) String() string {
 var (
 	ErrNotImplemented = errors.New("capture: not implemented")
 	ErrInvalidMagic   = errors.New("capture: unrecognized file magic")
-	ErrUnsupported    = errors.New("capture: format not supported yet")
+	ErrUnsupported    = errors.New("capture: unsupported format")
 	ErrTruncated      = errors.New("capture: truncated record")
 	ErrInvalidRecord  = errors.New("capture: invalid packet record")
 )

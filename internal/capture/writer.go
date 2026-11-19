@@ -6,11 +6,16 @@ import (
 	"io"
 	"os"
 	"time"
+
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
+	"github.com/google/gopacket/pcapgo"
 )
 
 // Writer writes retained capture records as classic PCAP.
 type Writer interface {
 	Write(*Record) error
+	Flush() error
 	Close() error
 }
 
@@ -23,21 +28,43 @@ type pcapWriter struct {
 
 // OpenWriter creates a classic PCAP file using hdr for the global header.
 func OpenWriter(path string, hdr Header) (Writer, error) {
+	return OpenWriterFormat(path, hdr, FormatPCAP)
+}
+
+// OpenWriterFormat creates a writer for the requested output format.
+func OpenWriterFormat(path string, hdr Header, format Format) (Writer, error) {
 	f, err := os.Create(path)
 	if err != nil {
 		return nil, err
 	}
-	w, err := NewWriter(f, hdr)
+	w, err := NewWriterFormat(f, hdr, format)
 	if err != nil {
 		f.Close()
 		return nil, err
 	}
-	w.(*pcapWriter).closer = f
+	switch v := w.(type) {
+	case *pcapWriter:
+		v.closer = f
+	case *pcapngWriter:
+		v.closer = f
+	}
 	return w, nil
 }
 
 // NewWriter writes a PCAP global header to w and returns a packet writer.
 func NewWriter(w io.Writer, hdr Header) (Writer, error) {
+	return NewWriterFormat(w, hdr, FormatPCAP)
+}
+
+// NewWriterFormat creates a writer without taking ownership of w.
+func NewWriterFormat(w io.Writer, hdr Header, format Format) (Writer, error) {
+	if format == FormatPCAPNG {
+		ng, err := pcapgo.NewNgWriter(w, layers.LinkType(hdr.Network))
+		if err != nil {
+			return nil, err
+		}
+		return &pcapngWriter{w: ng, interfaces: map[uint32]int{0: 0}}, nil
+	}
 	if hdr.ByteOrder == nil {
 		hdr.ByteOrder = binary.LittleEndian
 	}
@@ -120,6 +147,58 @@ func (p *pcapWriter) Close() error {
 		return p.closer.Close()
 	}
 	return nil
+}
+
+func (p *pcapWriter) Flush() error { return nil }
+
+type pcapngWriter struct {
+	w          *pcapgo.NgWriter
+	closer     io.Closer
+	interfaces map[uint32]int
+}
+
+func (p *pcapngWriter) Write(rec *Record) error {
+	if rec == nil {
+		return fmt.Errorf("%w: nil record", ErrInvalidRecord)
+	}
+	interfaceID, ok := p.interfaces[rec.InterfaceID]
+	if !ok {
+		id, err := p.w.AddInterface(pcapgo.NgInterface{
+			LinkType:   layers.LinkType(rec.LinkType),
+			SnapLength: rec.CapturedLength,
+		})
+		if err != nil {
+			return err
+		}
+		interfaceID = id
+		p.interfaces[rec.InterfaceID] = id
+	}
+	n := minInt(int(rec.CapturedLength), len(rec.Data))
+	return p.w.WritePacket(gopacket.CaptureInfo{
+		Timestamp:      rec.Timestamp,
+		CaptureLength:  n,
+		Length:         int(rec.OriginalLength),
+		InterfaceIndex: interfaceID,
+	}, rec.Data[:n])
+}
+
+func (p *pcapngWriter) Flush() error { return p.w.Flush() }
+
+func (p *pcapngWriter) Close() error {
+	if err := p.w.Flush(); err != nil {
+		return err
+	}
+	if p.closer != nil {
+		return p.closer.Close()
+	}
+	return nil
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 // Copy writes every record from src to dst until EOF.

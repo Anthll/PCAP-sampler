@@ -27,8 +27,10 @@ func writeClassicPCAP(path string) error {
 		copy(p[16:], payload)
 		return p
 	}
-	buf = append(buf, pkt(1, []byte{1, 2})...)
-	buf = append(buf, pkt(2, []byte{3, 4, 5})...)
+	frame1 := []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0x88, 0xb5, 1, 2}
+	frame2 := []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0x88, 0xb5, 3, 4, 5}
+	buf = append(buf, pkt(1, frame1)...)
+	buf = append(buf, pkt(2, frame2)...)
 	return os.WriteFile(path, buf, 0o644)
 }
 
@@ -53,7 +55,7 @@ func TestCLICopiesClassicPCAP(t *testing.T) {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
 
-	cmd := exec.Command(bin, "--input", inPath, "--output", outPath, "--report", report)
+	cmd := exec.Command(bin, "--input", inPath, "--output", outPath, "--report", report, "--output-format", "pcap")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("run: %v\n%s", err, out)
 	}

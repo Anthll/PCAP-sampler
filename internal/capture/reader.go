@@ -1,10 +1,15 @@
 package capture
 
 import (
+	"bufio"
+	"encoding/binary"
 	"fmt"
 	"io"
 	"os"
 	"time"
+
+	"github.com/google/gopacket/layers"
+	"github.com/google/gopacket/pcapgo"
 )
 
 const maxCapturedLength = 16 << 20 // 16 MiB per packet, defensive cap
@@ -41,13 +46,39 @@ func OpenReader(path string) (Reader, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, err := NewReader(f)
+	r, err := NewAutoReader(f)
 	if err != nil {
 		f.Close()
 		return nil, err
 	}
-	r.(*pcapReader).closer = f
+	switch v := r.(type) {
+	case *pcapReader:
+		v.closer = f
+	case *pcapngReader:
+		v.closer = f
+	}
 	return r, nil
+}
+
+// NewAutoReader detects PCAP or PCAPNG from the stream prefix and reads records
+// incrementally. The supplied reader is never closed by this function.
+func NewAutoReader(r io.Reader) (Reader, error) {
+	br := bufio.NewReader(r)
+	magic, err := br.Peek(4)
+	if err != nil {
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return nil, ErrTruncated
+		}
+		return nil, err
+	}
+	if binary.LittleEndian.Uint32(magic) == pcapngMagic {
+		ng, err := pcapgo.NewNgReader(br, pcapgo.NgReaderOptions{WantMixedLinkType: true})
+		if err != nil {
+			return nil, err
+		}
+		return &pcapngReader{r: ng, hdr: Header{Format: FormatPCAPNG, SnapLen: 262144, Network: uint32(ng.LinkType())}}, nil
+	}
+	return NewReader(br)
 }
 
 // NewReader starts an incremental classic PCAP reader from r.
@@ -146,6 +177,45 @@ func (p *pcapReader) Next() (*Record, error) {
 }
 
 func (p *pcapReader) Close() error {
+	if p.closer != nil {
+		return p.closer.Close()
+	}
+	return nil
+}
+
+type pcapngReader struct {
+	r      *pcapgo.NgReader
+	closer io.Closer
+	hdr    Header
+}
+
+func (p *pcapngReader) Header() Header { return p.hdr }
+
+func (p *pcapngReader) Next() (*Record, error) {
+	data, ci, err := p.r.ReadPacketData()
+	if err != nil {
+		return nil, err
+	}
+	linkType := layers.LinkType(p.hdr.Network)
+	if len(ci.AncillaryData) > 0 {
+		switch value := ci.AncillaryData[0].(type) {
+		case layers.LinkType:
+			linkType = value
+		case int:
+			linkType = layers.LinkType(value)
+		}
+	}
+	return &Record{
+		Timestamp:      ci.Timestamp,
+		CapturedLength: uint32(ci.CaptureLength),
+		OriginalLength: uint32(ci.Length),
+		LinkType:       uint32(linkType),
+		InterfaceID:    uint32(ci.InterfaceIndex),
+		Data:           append([]byte(nil), data...),
+	}, nil
+}
+
+func (p *pcapngReader) Close() error {
 	if p.closer != nil {
 		return p.closer.Close()
 	}

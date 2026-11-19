@@ -1,20 +1,91 @@
 package decode
 
 import (
+	"encoding/binary"
 	"errors"
+	"fmt"
+	"net"
 
 	"github.com/Anthll/PCAP-sampler/internal/capture"
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
 )
 
-var ErrNotImplemented = errors.New("decode: not implemented")
-
 // DecodedPacket holds decoded link/network/transport fields for flow detection.
-// Layer fields will be added in later phases.
 type DecodedPacket struct {
-	Record *capture.Record
+	Record    *capture.Record
+	Category  string
+	SrcAddr   string
+	DstAddr   string
+	SrcPort   uint16
+	DstPort   uint16
+	Protocol  string
+	IPVersion uint8
 }
 
-// Decode inspects a capture record. Phase 1 is a stub.
-func Decode(_ *capture.Record) (*DecodedPacket, error) {
-	return nil, ErrNotImplemented
+// Decode validates and classifies a packet. It never trusts header lengths
+// before GoPacket has validated the captured bytes.
+func Decode(record *capture.Record) (*DecodedPacket, error) {
+	if record == nil {
+		return nil, errors.New("decode: nil record")
+	}
+	if record.CapturedLength > uint32(len(record.Data)) {
+		return nil, errors.New("decode: captured length exceeds data length")
+	}
+	linkType := layers.LinkType(record.LinkType)
+	packet := gopacket.NewPacket(record.Data[:record.CapturedLength], linkType.LayerType(), gopacket.Default)
+	if packet.Metadata().Truncated {
+		return nil, fmt.Errorf("decode: truncated packet")
+	}
+
+	if network := packet.NetworkLayer(); network != nil {
+		if packet.ErrorLayer() != nil {
+			return nil, fmt.Errorf("decode: malformed network packet: %v", packet.ErrorLayer())
+		}
+		var version uint8
+		src, dst := network.NetworkFlow().Endpoints()
+		switch network.LayerType() {
+		case layers.LayerTypeIPv4:
+			version = 4
+		case layers.LayerTypeIPv6:
+			version = 6
+		default:
+			return nil, errors.New("decode: unsupported network layer")
+		}
+		category := "ip"
+		protocol := network.LayerType().String()
+		var srcPort, dstPort uint16
+		if transport := packet.TransportLayer(); transport != nil {
+			switch transport.LayerType() {
+			case layers.LayerTypeTCP:
+				tcp := transport.(*layers.TCP)
+				category, protocol = "tcp", "TCP"
+				srcPort, dstPort = uint16(tcp.SrcPort), uint16(tcp.DstPort)
+			case layers.LayerTypeUDP:
+				udp := transport.(*layers.UDP)
+				category, protocol = "udp", "UDP"
+				srcPort, dstPort = uint16(udp.SrcPort), uint16(udp.DstPort)
+			default:
+				protocol = transport.LayerType().String()
+			}
+		}
+		return &DecodedPacket{Record: record, Category: category, SrcAddr: src.String(), DstAddr: dst.String(), SrcPort: srcPort, DstPort: dstPort, Protocol: protocol, IPVersion: version}, nil
+	}
+
+	if ethernet, ok := packet.LinkLayer().(*layers.Ethernet); ok {
+		if len(record.Data) < 14 {
+			return nil, errors.New("decode: truncated Ethernet header")
+		}
+		src, dst := ethernet.LinkFlow().Endpoints()
+		return &DecodedPacket{Record: record, Category: "ethernet", SrcAddr: src.String(), DstAddr: dst.String(), Protocol: ethernet.EthernetType.String()}, nil
+	}
+	if linkType == layers.LinkTypeEthernet && len(record.Data) >= 14 {
+		return &DecodedPacket{
+			Record: record, Category: "ethernet",
+			SrcAddr:  net.HardwareAddr(record.Data[6:12]).String(),
+			DstAddr:  net.HardwareAddr(record.Data[0:6]).String(),
+			Protocol: fmt.Sprintf("0x%04x", binary.BigEndian.Uint16(record.Data[12:14])),
+		}, nil
+	}
+	return nil, errors.New("decode: packet has no supported flow layer")
 }

@@ -1,5 +1,7 @@
 package flow
 
+import "fmt"
+
 // FlowType names the classification used for a flow key.
 type FlowType string
 
@@ -20,4 +22,8 @@ type FlowKey struct {
 	DstPort   uint16
 	Protocol  string
 	IPVersion uint8
+}
+
+func (k FlowKey) String() string {
+	return fmt.Sprintf("%s|%d|%s:%d|%s:%d|%s", k.Type, k.IPVersion, k.SrcAddr, k.SrcPort, k.DstAddr, k.DstPort, k.Protocol)
 }
