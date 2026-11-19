@@ -33,7 +33,11 @@ func Decode(record *capture.Record) (*DecodedPacket, error) {
 		return nil, errors.New("decode: captured length exceeds data length")
 	}
 	linkType := layers.LinkType(record.LinkType)
-	packet := gopacket.NewPacket(record.Data[:record.CapturedLength], linkType.LayerType(), gopacket.Default)
+	metadata := layers.LinkTypeMetadata[linkType]
+	if metadata.DecodeWith == nil {
+		return nil, fmt.Errorf("decode: unsupported link type %d", linkType)
+	}
+	packet := gopacket.NewPacket(record.Data[:record.CapturedLength], metadata.DecodeWith, gopacket.Default)
 	if packet.Metadata().Truncated {
 		return nil, fmt.Errorf("decode: truncated packet")
 	}
@@ -44,16 +48,18 @@ func Decode(record *capture.Record) (*DecodedPacket, error) {
 		}
 		var version uint8
 		src, dst := network.NetworkFlow().Endpoints()
+		protocol := ""
 		switch network.LayerType() {
 		case layers.LayerTypeIPv4:
 			version = 4
+			protocol = fmt.Sprintf("%d", packet.Layer(layers.LayerTypeIPv4).(*layers.IPv4).Protocol)
 		case layers.LayerTypeIPv6:
 			version = 6
+			protocol = fmt.Sprintf("%d", packet.Layer(layers.LayerTypeIPv6).(*layers.IPv6).NextHeader)
 		default:
 			return nil, errors.New("decode: unsupported network layer")
 		}
 		category := "ip"
-		protocol := network.LayerType().String()
 		var srcPort, dstPort uint16
 		if transport := packet.TransportLayer(); transport != nil {
 			switch transport.LayerType() {

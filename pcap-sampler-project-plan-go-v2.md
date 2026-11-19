@@ -307,7 +307,7 @@ Recommended columns:
 
 **Deliverable:** a tool that can read and rewrite supported captures before sampling.
 
-### Milestone 3 — Packet decoding and flow keys
+### Milestone 3 — Packet decoding and flow keys — CORE IMPLEMENTED
 - Implement Ethernet and VLAN handling.
 - Implement IPv4/IPv6 and TCP/UDP flow keys.
 - Add other IP protocols and non-IP Ethernet classification.
@@ -315,21 +315,21 @@ Recommended columns:
 
 **Deliverable:** unit tests showing that packets map to the expected flow keys.
 
-### Milestone 4 — Sampling engine
+### Milestone 4 — Sampling engine — IMPLEMENTED
 - Track packet counts by flow.
 - Retain the first configured number of packets per flow.
 - Keep per-flow packet order and independent budgets.
 
 **Deliverable:** sampled captures with correct retained packet counts.
 
-### Milestone 5 — CSV reporting
+### Milestone 5 — CSV reporting — IMPLEMENTED
 - Record observed, retained, and discarded counts.
 - Write one report row per flow.
 - Check that the report matches the input and sampled output.
 
 **Deliverable:** a consistent, auditable CSV report.
 
-### Milestone 6 — Validation and performance
+### Milestone 6 — Validation and performance — NEXT
 - Test byte order, PCAPNG interfaces, link types, bidirectional traffic, fragments, malformed packets, and large captures.
 - Open sampled output in Wireshark.
 - Measure packets per second, input throughput, peak memory, and output size.

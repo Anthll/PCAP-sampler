@@ -2,7 +2,7 @@
 
 Command-line tool that reads PCAP or PCAPNG captures (or stdin), keeps the first N packets of each directional network flow, and writes a smaller capture plus a CSV report.
 
-Milestones 1 and 2 are implemented: the tool has a validated CLI, incremental PCAP/PCAPNG input, stdin support, configurable directional sampling, PCAP/PCAPNG output, and a continuously refreshed CSV report.
+Milestones 1–5 are implemented at their initial scope. The current focus is Milestone 6 validation and performance hardening.
 
 ## Build
 
@@ -17,7 +17,7 @@ go build -o pcap-sampler ./cmd/pcap-sampler
 ```text
 pcap-sampler \
   --input capture.pcap \
-  --output sampled.pcap \
+  --output sampled.pcapng \
   --report flows.csv \
   --limit 10
 ```
@@ -44,6 +44,22 @@ Read from stdin:
 ```text
 pcap-sampler --input - --output sampled.pcapng --report flows.csv < capture.pcap
 ```
+
+## Progress
+
+| Milestone | Status | Implemented / remaining |
+|---|---|---|
+| 1. Project foundation | Complete | Go module, CLI validation, package boundaries, directional-flow and output policies |
+| 2. Capture input/output | Complete | Incremental PCAP and PCAPNG reading/writing, stdin, timestamps, interface mapping |
+| 3. Packet decoding and flow keys | Core complete | Ethernet, VLAN, IPv4/IPv6, TCP/UDP, other IP protocols, non-IP Ethernet, malformed/truncated handling; broader link-type, extension-header, and fragment fixtures remain for validation |
+| 4. Sampling engine | Complete | Sequential per-direction budgets, configurable limit, packet-order preservation, interrupt-safe flushing |
+| 5. CSV reporting | Complete | Atomic live snapshots, flow counters, truncation flag, malformed-packet summary row |
+| 6. Validation and performance | Next | Byte-order and multi-interface matrices, Wireshark checks, benchmarks, memory/output measurements |
+| 7. Documentation and release | Planned | Final installation/release documentation, license review, reproducible release process |
+
+### Next implementation stage
+
+The next work package is Milestone 6 validation: expand capture fixtures for byte order, multiple PCAPNG interfaces, IPv6 extension headers, fragments, malformed records, and unsupported link types; then add reproducible benchmarks before considering concurrency or decoder optimization.
 
 ## Layout
 
