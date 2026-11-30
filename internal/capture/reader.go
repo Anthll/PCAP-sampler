@@ -21,7 +21,22 @@ type Record struct {
 	OriginalLength uint32
 	LinkType       uint32
 	InterfaceID    uint32
+	SectionID      uint32
+	Interface      InterfaceInfo
 	Data           []byte
+}
+
+// InterfaceInfo contains PCAPNG interface options exposed by pcapgo.
+type InterfaceInfo struct {
+	Valid           bool
+	Name            string
+	Comment         string
+	Description     string
+	Filter          string
+	OS              string
+	LinkType        uint32
+	SnapLength      uint32
+	TimestampOffset uint64
 }
 
 // Reader yields capture records incrementally.
@@ -39,8 +54,12 @@ type pcapReader struct {
 
 // OpenReader opens a capture file or stdin ("-").
 func OpenReader(path string) (Reader, error) {
+	return openReader(path, os.Stdin)
+}
+
+func openReader(path string, stdin io.Reader) (Reader, error) {
 	if path == "-" {
-		return NewReader(os.Stdin)
+		return NewAutoReader(stdin)
 	}
 	f, err := os.Open(path)
 	if err != nil {
@@ -72,11 +91,19 @@ func NewAutoReader(r io.Reader) (Reader, error) {
 		return nil, err
 	}
 	if binary.LittleEndian.Uint32(magic) == pcapngMagic {
-		ng, err := pcapgo.NewNgReader(br, pcapgo.NgReaderOptions{WantMixedLinkType: true})
+		ngReader := &pcapngReader{}
+		ng, err := pcapgo.NewNgReader(br, pcapgo.NgReaderOptions{
+			WantMixedLinkType: true,
+			SectionEndCallback: func([]pcapgo.NgInterface, pcapgo.NgSectionInfo) {
+				ngReader.sectionID++
+			},
+		})
 		if err != nil {
 			return nil, err
 		}
-		return &pcapngReader{r: ng, hdr: Header{Format: FormatPCAPNG, SnapLen: 262144, Network: uint32(ng.LinkType())}}, nil
+		ngReader.r = ng
+		ngReader.hdr = Header{Format: FormatPCAPNG, SnapLen: 262144, Network: uint32(ng.LinkType())}
+		return ngReader, nil
 	}
 	return NewReader(br)
 }
@@ -148,6 +175,12 @@ func (p *pcapReader) Next() (*Record, error) {
 	if inclLen > maxCapturedLength {
 		return nil, fmt.Errorf("%w: captured length %d exceeds %d", ErrInvalidRecord, inclLen, maxCapturedLength)
 	}
+	if p.hdr.SnapLen > 0 && inclLen > p.hdr.SnapLen {
+		return nil, fmt.Errorf("%w: captured length %d exceeds snaplen %d", ErrInvalidRecord, inclLen, p.hdr.SnapLen)
+	}
+	if origLen < inclLen {
+		return nil, fmt.Errorf("%w: original length %d is smaller than captured length %d", ErrInvalidRecord, origLen, inclLen)
+	}
 
 	var nsec int64
 	if p.hdr.Nanosecond {
@@ -184,9 +217,10 @@ func (p *pcapReader) Close() error {
 }
 
 type pcapngReader struct {
-	r      *pcapgo.NgReader
-	closer io.Closer
-	hdr    Header
+	r         *pcapgo.NgReader
+	closer    io.Closer
+	hdr       Header
+	sectionID uint32
 }
 
 func (p *pcapngReader) Header() Header { return p.hdr }
@@ -205,13 +239,24 @@ func (p *pcapngReader) Next() (*Record, error) {
 			linkType = layers.LinkType(value)
 		}
 	}
+	intf, err := p.r.Interface(ci.InterfaceIndex)
+	if err != nil {
+		return nil, fmt.Errorf("capture: read PCAPNG interface %d: %w", ci.InterfaceIndex, err)
+	}
 	return &Record{
 		Timestamp:      ci.Timestamp,
 		CapturedLength: uint32(ci.CaptureLength),
 		OriginalLength: uint32(ci.Length),
 		LinkType:       uint32(linkType),
 		InterfaceID:    uint32(ci.InterfaceIndex),
-		Data:           append([]byte(nil), data...),
+		SectionID:      p.sectionID,
+		Interface: InterfaceInfo{
+			Valid: true,
+			Name:  intf.Name, Comment: intf.Comment, Description: intf.Description,
+			Filter: intf.Filter, OS: intf.OS, LinkType: uint32(intf.LinkType),
+			SnapLength: intf.SnapLength, TimestampOffset: intf.TimestampOffset,
+		},
+		Data: append([]byte(nil), data...),
 	}, nil
 }
 

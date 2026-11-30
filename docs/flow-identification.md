@@ -20,10 +20,10 @@ Example:
 | TCP | IP version, protocol, source address:port, destination address:port |
 | UDP | IP version, protocol, source address:port, destination address:port |
 | Other IP | IP version, protocol identifier, source address, destination address |
-| Non-IP Ethernet | Link-layer context, source MAC, destination MAC, EtherType |
+| Non-IP Ethernet | Link type, PCAPNG section ID, interface ID, source MAC, destination MAC, EtherType |
 
-Detector order: TCP, UDP, other IP protocol, Ethernet.
+Detector order: TCP, UDP, other IP protocol, Ethernet. Ethernet flow keys retain link-type/interface context and are directional as well.
 
 ## Unclassifiable packets
 
-If a packet cannot be classified at the current layer, try a lower-layer key (for example TCP without ports may fall back to IP addresses and protocol, then to Ethernet). If the bytes are malformed or truncated, or no key can be produced, drop the packet and account for it in the reserved `__summary__` report row. Non-initial fragments are classified using IP addresses and protocol because transport ports are unavailable.
+If transport decoding fails but the IP header is valid, classify the packet by IP addresses and protocol. If the IP header is invalid but a valid Ethernet header remains, fall back to directional MAC endpoints and EtherType. Snaplen-truncated records can still receive a transport or IP key if the needed headers are complete. Drop only packets for which no validated flow layer is available, and account for them in the reserved `__summary__` report row. Non-initial fragments use IP addresses and the encapsulated protocol because transport ports are unavailable.

@@ -31,12 +31,12 @@ For each packet the processing loop is:
 3. Ask the detector registry for a directional flow key.
 4. If no key is produced, try a lower-layer classification; drop the packet if it remains unclassifiable.
 5. Update per-flow observed / retained / discarded counts.
-6. If the flow is still under the configured limit, write the packet immediately and refresh the CSV row.
+6. If the flow is still under the configured limit, write the packet immediately and update its in-memory CSV row; atomically refresh the report every 256 input packets and on completion or handled interruption.
 
 ## Interrupt-safe output
 
-The sampled capture and CSV report are written as processing happens, not only at end of file. If the process is interrupted, already retained packets and already recorded flows remain on disk.
+The sampled capture is flushed after each processing step. Flow counters are updated in memory and the CSV is atomically refreshed every 256 input packets and at completion/interruption, avoiding a full CSV rewrite for every packet.
 
-The CLI defaults to PCAPNG output and supports explicit PCAP output for compatibility. PCAPNG interfaces are mapped as they are encountered; source-specific options not exposed by `pcapgo` are not guaranteed to round-trip.
+The CLI defaults to PCAPNG output. Explicit PCAP output is supported for classic-PCAP inputs only; PCAPNG-to-PCAP downgrade is rejected. PCAPNG interfaces are mapped as encountered and the exposed interface fields and timestamp offsets are retained. Output resolution is nanoseconds; section-level metadata and other source-specific options not exposed by `pcapgo` are not guaranteed to round-trip.
 
 Concurrency is out of scope until profiling shows a need and a design that keeps per-flow packet order.

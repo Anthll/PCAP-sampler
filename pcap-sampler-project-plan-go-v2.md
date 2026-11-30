@@ -47,7 +47,7 @@ The initial flow-key policy is:
 | TCP | directional source/destination endpoints, TCP protocol |
 | UDP | directional source/destination endpoints, UDP protocol |
 | Other protocols | source and destination addresses, protocol identifier |
-| Non-IP Ethernet | Capture link-layer context, canonical MAC endpoint pair, EtherType |
+| Non-IP Ethernet | Capture link-layer context, directional MAC endpoints, EtherType |
 | Unsupported or malformed packets | Explicit fallback classification or unsupported-packet handling |
 
 For TCP and UDP, each direction is a separate flow. Do not canonicalize the endpoints. Each endpoint includes its address and, where applicable, transport port. Include IP version and protocol in the key so unrelated traffic is not merged.
@@ -62,7 +62,7 @@ For non-TCP/UDP IP traffic, include the IP protocol identifier so ICMP and other
 
 ### Flow-key example
 
-These packets belong to the same bidirectional TCP flow:
+Each direction has an independent TCP flow key:
 
 ```text
 192.168.1.10:5000 -> 192.168.1.20:443 TCP
@@ -70,7 +70,7 @@ These packets belong to the same bidirectional TCP flow:
 192.168.1.10:5000 -> 192.168.1.20:443 TCP
 ```
 
-but they are preserved as different flows
+These are preserved as two different directional flows:
 ```text
 flow1_1: 192.168.1.10:5000 -> 192.168.1.20:443 TCP
 flow1_2: 192.168.1.10:5000 -> 192.168.1.20:443 TCP
@@ -288,26 +288,25 @@ Recommended columns:
 | ~~`truncated`~~ | ~~Whether the flow exceeded the sampling limit~~(if packets_discarded>0, truncated=true) |
 | `corrupted/malformed` | Packets that could not be processed |
 
-~~For bidirectional flow keys, source/destination fields need a documented convention, such as canonical endpoint order, because packets in both directions share one row. The CSV should not imply that these fields represent the first packet's direction unless that is the chosen policy.~~
-
 ## 11. Implementation Milestones
 
-### Milestone 1 — Project foundation
+### Milestone 1 — Project foundation — COMPLETE
 - Initialize the Go module and repository.
 - Create CLI configuration and package skeleton.
 - Finalize flow direction, fallback handling, and output-format requirements.
 
 **Deliverable:** a buildable command-line application and architecture document.
 
-### Milestone 2 — Capture input/output
+### Milestone 2 — Capture input/output — COMPLETE (supported metadata scope)
 - Read classic PCAP files incrementally.
 - Write retained records to a valid capture file.
 - Add standard-input support.
 - Add PCAPNG reading/writing and verify interface and timestamp handling.
+- Reject PCAPNG-to-PCAP downgrade; classic PCAP-to-PCAPNG conversion is supported.
 
 **Deliverable:** a tool that can read and rewrite supported captures before sampling.
 
-### Milestone 3 — Packet decoding and flow keys — CORE IMPLEMENTED
+### Milestone 3 — Packet decoding and flow keys — IMPLEMENTED
 - Implement Ethernet and VLAN handling.
 - Implement IPv4/IPv6 and TCP/UDP flow keys.
 - Add other IP protocols and non-IP Ethernet classification.
@@ -329,17 +328,22 @@ Recommended columns:
 
 **Deliverable:** a consistent, auditable CSV report.
 
-### Milestone 6 — Validation and performance — NEXT
+### Milestone 6 — Validation and performance — IN PROGRESS
 - Test byte order, PCAPNG interfaces, link types, bidirectional traffic, fragments, malformed packets, and large captures.
 - Open sampled output in Wireshark.
 - Measure packets per second, input throughput, peak memory, and output size.
 
+Implemented validation includes PCAP byte-order/timestamp cases, mixed-link and multi-section PCAPNG with repeated interface IDs, interface timestamp-offset round-trip, stdin PCAPNG input, IPv6 hop-by-hop UDP, IPv4/IPv6 non-initial fragments, malformed lengths, unsupported link types, format downgrade rejection, CSV count reconciliation, and reproducible microbenchmarks. Wireshark/tshark review, uncommon interface options, and larger cross-platform captures remain.
+
 **Deliverable:** automated tests and documented benchmark results.
 
-### Milestone 7 — Documentation and release
+### Milestone 7 — Documentation and release — IN PROGRESS
 - Document installation, flags, supported formats, flow policy, limitations, and detector extension points.
 - Review dependency licenses.
 - Add reproducible build and test instructions.
+- Add CI for declared operating systems and tag-triggered release artifacts with checksums and license notices.
+
+Implemented: installation/build/test docs, a `--version` flag, Makefile quality targets, CI and release workflows, and a dependency-license inventory. Remaining: observe hosted CI across the declared matrix, verify downloaded release artifacts on each OS family, and publish the first reviewed tag.
 
 **Deliverable:** a review-ready command-line application.
 
@@ -370,8 +374,8 @@ Before finalizing the flow table and output pipeline, confirm:
 
 1. **Flow direction:** should TCP/UDP be bidirectional, or should each direction count as a separate flow? - **EACH DIRECTION COUNTS AS A SEPARATEFLOW**
 2. **Unclassifiable packets:** should malformed, fragmented, or unsupported packets be dropped, preserved in a separate fallback category, or handled by a dedicated policy? - **WHEN HANDLING UNCLASSIFIABLE PACKETS, TRY CONVERTING TO LOWER LEVEL IF POSSIBLE. IF NOT POSSIBLE, DROP IT**
-3. **Output format:** must the output preserve PCAP versus PCAPNG, or may PCAPNG input be converted to PCAP? - **PCAPNG PREFERABLY, PCAP -> PCAPNG CONVERSIONS POSSIBLE BUT NOT VICE VERSA (information is lost). IF WRITING PCAPNGs IS NOT POSSIBLE (due to go-packages etc.), DISCUSS WITH RAULI**
-4. **Metadata preservation:** which PCAPNG interface options and other metadata must be retained? - **THE WHOLE PACKET IS RETAINED SO EVERYTHING**
+3. **Output format:** classic PCAP may be converted to PCAPNG; PCAPNG-to-PCAP downgrade is rejected because information may be lost.
+4. **Metadata preservation:** packet bytes, timestamps, link types, and interface fields exposed by `pcapgo` are retained. The writer emits nanosecond timestamp resolution; section metadata, statistics, and options not exposed by `pcapgo` are not guaranteed to round-trip.
 5. **Limit semantics:** is the limit always 10, or should users be able to configure it? The recommended design makes it configurable with a default of 10. - **CONFIGURABLE**
 
 These decisions affect correctness and interoperability more than the choice of individual Go packages.

@@ -1,6 +1,6 @@
 package flow
 
-import "github.com/Anthll/PCAP-sampler/internal/decode"
+import "github.com/Kopupugal/PCAP-sampler/internal/decode"
 
 // Registry tries detectors in registration order.
 type Registry struct {
@@ -12,6 +12,11 @@ func NewRegistry(detectors ...FlowDetector) *Registry {
 	copied := make([]FlowDetector, len(detectors))
 	copy(copied, detectors)
 	return &Registry{detectors: copied}
+}
+
+// NewDefaultRegistry returns built-in detectors in protocol-to-link-layer priority order.
+func NewDefaultRegistry() *Registry {
+	return NewRegistry(TCPFlowDetector{}, UDPFlowDetector{}, IPProtocolFlowDetector{}, EthernetFlowDetector{})
 }
 
 // Detect returns the first matching flow key.

@@ -9,12 +9,14 @@ import (
 	"sort"
 	"syscall"
 
-	"github.com/Anthll/PCAP-sampler/internal/capture"
-	"github.com/Anthll/PCAP-sampler/internal/cli"
-	"github.com/Anthll/PCAP-sampler/internal/decode"
-	"github.com/Anthll/PCAP-sampler/internal/flow"
-	"github.com/Anthll/PCAP-sampler/internal/report"
+	"github.com/Kopupugal/PCAP-sampler/internal/capture"
+	"github.com/Kopupugal/PCAP-sampler/internal/cli"
+	"github.com/Kopupugal/PCAP-sampler/internal/decode"
+	"github.com/Kopupugal/PCAP-sampler/internal/flow"
+	"github.com/Kopupugal/PCAP-sampler/internal/report"
 )
+
+const reportCheckpointPackets = 256
 
 // Sampler applies a per-flow packet retention limit.
 type Sampler struct {
@@ -45,14 +47,21 @@ func (s *Sampler) Observe(key flow.FlowKey) (retain bool, stats flow.FlowStats, 
 }
 
 // Run processes a capture incrementally and writes a PCAPNG or PCAP output.
-func Run(cfg cli.Config) error {
+func Run(cfg cli.Config) (runErr error) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	in, err := capture.OpenReader(cfg.Input)
 	if err != nil {
 		return fmt.Errorf("open input: %w", err)
 	}
-	defer in.Close()
+	defer func() {
+		if err := in.Close(); err != nil {
+			runErr = combineRunError(runErr, "close input", err)
+		}
+	}()
+	if in.Header().Format == capture.FormatPCAPNG && cfg.OutputFormat == "pcap" {
+		return fmt.Errorf("PCAPNG input cannot be written as classic PCAP; use --output-format pcapng")
+	}
 
 	format := capture.FormatPCAPNG
 	if cfg.OutputFormat == "pcap" {
@@ -62,20 +71,37 @@ func Run(cfg cli.Config) error {
 	if err != nil {
 		return fmt.Errorf("open output: %w", err)
 	}
-	defer out.Close()
+	defer func() {
+		if err := out.Close(); err != nil {
+			runErr = combineRunError(runErr, "close output", err)
+		}
+	}()
 
 	reportWriter, err := report.NewWriter(cfg.Report)
 	if err != nil {
 		return fmt.Errorf("open report: %w", err)
 	}
-	defer reportWriter.Close()
 
 	s := New(cfg.Limit)
-	var seen, saved, dropped uint64
+	detectors := flow.NewDefaultRegistry()
+	var seen, saved, discarded, dropped uint64
+	finalized := false
+	finalize := func() error {
+		err := reportWriter.WriteSummary(seen, saved, discarded, dropped)
+		if err == nil {
+			finalized = true
+		}
+		return err
+	}
+	defer func() {
+		if !finalized {
+			_ = finalize()
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
-			return reportWriter.WriteSummary(seen, saved, dropped)
+			return finalize()
 		default:
 		}
 		rec, err := in.Next()
@@ -89,11 +115,21 @@ func Run(cfg cli.Config) error {
 		decoded, err := decode.Decode(rec)
 		if err != nil {
 			dropped++
+			if seen%reportCheckpointPackets == 0 {
+				if err := reportWriter.WriteSummary(seen, saved, discarded, dropped); err != nil {
+					return fmt.Errorf("write report checkpoint: %w", err)
+				}
+			}
 			continue
 		}
-		key, ok := flow.KeyFromDecoded(decoded)
+		key, ok := detectors.Detect(decoded)
 		if !ok {
 			dropped++
+			if seen%reportCheckpointPackets == 0 {
+				if err := reportWriter.WriteSummary(seen, saved, discarded, dropped); err != nil {
+					return fmt.Errorf("write report checkpoint: %w", err)
+				}
+			}
 			continue
 		}
 		retain, stats, err := s.Observe(key)
@@ -105,15 +141,29 @@ func Run(cfg cli.Config) error {
 				return fmt.Errorf("write capture: %w", err)
 			}
 			saved++
+		} else {
+			discarded++
 		}
-		if err := reportWriter.WriteFlow(rowFor(key, stats)); err != nil {
-			return fmt.Errorf("write report: %w", err)
+		if err := reportWriter.UpdateFlow(rowFor(key, stats)); err != nil {
+			return fmt.Errorf("update report: %w", err)
 		}
 		if err := out.Flush(); err != nil {
 			return fmt.Errorf("flush capture: %w", err)
 		}
+		if seen%reportCheckpointPackets == 0 {
+			if err := reportWriter.WriteSummary(seen, saved, discarded, dropped); err != nil {
+				return fmt.Errorf("write report checkpoint: %w", err)
+			}
+		}
 	}
-	return reportWriter.WriteSummary(seen, saved, dropped)
+	return finalize()
+}
+
+func combineRunError(existing error, operation string, cause error) error {
+	if existing == nil {
+		return fmt.Errorf("%s: %w", operation, cause)
+	}
+	return fmt.Errorf("%w; %s: %v", existing, operation, cause)
 }
 
 func rowFor(key flow.FlowKey, stats flow.FlowStats) []string {

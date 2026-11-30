@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 )
 
@@ -34,11 +35,11 @@ func (f Format) String() string {
 }
 
 var (
-	ErrNotImplemented = errors.New("capture: not implemented")
-	ErrInvalidMagic   = errors.New("capture: unrecognized file magic")
-	ErrUnsupported    = errors.New("capture: unsupported format")
-	ErrTruncated      = errors.New("capture: truncated record")
-	ErrInvalidRecord  = errors.New("capture: invalid packet record")
+	ErrInvalidMagic     = errors.New("capture: unrecognized file magic")
+	ErrUnsupported      = errors.New("capture: unsupported format")
+	ErrTruncated        = errors.New("capture: truncated record")
+	ErrInvalidRecord    = errors.New("capture: invalid packet record")
+	ErrLinkTypeMismatch = errors.New("capture: output format cannot represent mixed link types")
 )
 
 // Header is the classic PCAP file header.
@@ -78,12 +79,11 @@ func DetectFormat(path string) (Format, error) {
 	defer f.Close()
 
 	var magic [4]byte
-	n, err := f.Read(magic[:])
-	if n < 4 {
-		if err != nil {
-			return FormatUnknown, err
+	if _, err := io.ReadFull(f, magic[:]); err != nil {
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return FormatUnknown, ErrTruncated
 		}
-		return FormatUnknown, ErrTruncated
+		return FormatUnknown, err
 	}
 	format, _, _, err := parseMagic(magic)
 	return format, err

@@ -2,10 +2,14 @@ package tests
 
 import (
 	"encoding/binary"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/google/gopacket/pcapgo"
 )
 
 func writeClassicPCAP(path string) error {
@@ -54,6 +58,11 @@ func TestCLICopiesClassicPCAP(t *testing.T) {
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
+	versionCmd := exec.Command(bin, "--version")
+	versionOutput, err := versionCmd.CombinedOutput()
+	if err != nil || !strings.HasPrefix(string(versionOutput), "pcap-sampler ") {
+		t.Fatalf("version command: err=%v output=%q", err, versionOutput)
+	}
 
 	cmd := exec.Command(bin, "--input", inPath, "--output", outPath, "--report", report, "--output-format", "pcap")
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -70,5 +79,46 @@ func TestCLICopiesClassicPCAP(t *testing.T) {
 	}
 	if len(outBytes) != len(inBytes) {
 		t.Fatalf("output size %d, input size %d", len(outBytes), len(inBytes))
+	}
+
+	convertedPath := filepath.Join(dir, "converted.pcapng")
+	convertedReport := filepath.Join(dir, "converted.csv")
+	convert := exec.Command(bin, "--input", inPath, "--output", convertedPath, "--report", convertedReport)
+	if output, err := convert.CombinedOutput(); err != nil {
+		t.Fatalf("PCAP-to-PCAPNG conversion: %v\n%s", err, output)
+	}
+	convertedFile, err := os.Open(convertedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ngReader, err := pcapgo.NewNgReader(convertedFile, pcapgo.DefaultNgReaderOptions)
+	if err != nil {
+		convertedFile.Close()
+		t.Fatalf("converted output is not valid PCAPNG: %v", err)
+	}
+	convertedInterface, err := ngReader.Interface(0)
+	if err != nil {
+		convertedFile.Close()
+		t.Fatal(err)
+	}
+	if convertedInterface.SnapLength != 65535 {
+		convertedFile.Close()
+		t.Fatalf("converted interface snaplen = %d, want source snaplen 65535", convertedInterface.SnapLength)
+	}
+	count := 0
+	for {
+		if _, _, err := ngReader.ReadPacketData(); err == io.EOF {
+			break
+		} else if err != nil {
+			convertedFile.Close()
+			t.Fatal(err)
+		}
+		count++
+	}
+	if err := convertedFile.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("converted packet count = %d, want 2", count)
 	}
 }
