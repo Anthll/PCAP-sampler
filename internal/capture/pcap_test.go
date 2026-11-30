@@ -9,6 +9,10 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/google/gopacket"
+	"github.com/google/gopacket/layers"
+	"github.com/google/gopacket/pcapgo"
 )
 
 func encodeFileHeader(order binary.ByteOrder, nano bool, linkType, snaplen uint32) []byte {
@@ -106,6 +110,29 @@ func TestBigEndianAndNanosecond(t *testing.T) {
 	}
 	if rec.Timestamp != ts {
 		t.Fatalf("timestamp = %v, want %v", rec.Timestamp, ts)
+	}
+}
+
+func TestRejectInvalidPCAPRecordLengths(t *testing.T) {
+	cases := []struct {
+		name string
+		snap uint32
+		orig uint32
+	}{
+		{name: "captured exceeds snaplen", snap: 2, orig: 4},
+		{name: "original smaller than captured", snap: 64, orig: 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := append(encodeFileHeader(binary.LittleEndian, false, 1, tc.snap), encodePacket(binary.LittleEndian, time.Unix(1, 0), false, tc.orig, []byte{1, 2, 3, 4})...)
+			r, err := NewReader(bytes.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Next(); !errors.Is(err, ErrInvalidRecord) {
+				t.Fatalf("Next error = %v, want invalid record", err)
+			}
+		})
 	}
 }
 
@@ -214,5 +241,207 @@ func TestRejectsPCAPNGAndTruncation(t *testing.T) {
 	_, err = r.Next()
 	if !errors.Is(err, ErrTruncated) {
 		t.Fatalf("truncated packet: %v", err)
+	}
+}
+
+func TestStdinReaderAutoDetectsPCAPNG(t *testing.T) {
+	var raw bytes.Buffer
+	writer, err := pcapgo.NewNgWriter(&raw, layers.LinkTypeEthernet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packet := []byte{0, 1, 2, 3}
+	if err := writer.WritePacket(gopacket.CaptureInfo{Timestamp: time.Unix(100, 123_000_000), CaptureLength: len(packet), Length: len(packet)}, packet); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := openReader("-", bytes.NewReader(raw.Bytes()))
+	if err != nil {
+		t.Fatalf("open stdin: %v", err)
+	}
+	if r.Header().Format != FormatPCAPNG {
+		t.Fatalf("format = %v, want PCAPNG", r.Header().Format)
+	}
+	rec, err := r.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec.LinkType != uint32(layers.LinkTypeEthernet) || rec.Timestamp.Unix() != 100 || rec.Timestamp.Nanosecond() != 123_000_000 {
+		t.Fatalf("stdin record metadata not retained: %+v", rec)
+	}
+}
+
+func TestPCAPNGMultipleInterfacesPreserveExposedMetadata(t *testing.T) {
+	var input bytes.Buffer
+	writer, err := pcapgo.NewNgWriterInterface(&input, pcapgo.NgInterface{
+		Name: "eth0", Comment: "uplink", Description: "primary", Filter: "tcp", OS: "test-os",
+		LinkType: layers.LinkTypeEthernet, SnapLength: 65535, TimestampOffset: 3,
+	}, pcapgo.DefaultNgWriterOptions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawInterface, err := writer.AddInterface(pcapgo.NgInterface{Name: "raw0", LinkType: layers.LinkTypeRaw, SnapLength: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ci := gopacket.CaptureInfo{Timestamp: time.Unix(10, 987_654_321), CaptureLength: 4, Length: 7}
+	if err := writer.WritePacket(ci, []byte{1, 2, 3, 4}); err != nil {
+		t.Fatal(err)
+	}
+	ci.InterfaceIndex = rawInterface
+	if err := writer.WritePacket(ci, []byte{5, 6, 7, 8}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Flush(); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := NewAutoReader(bytes.NewReader(input.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := r.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := r.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Interface.Name != "eth0" || first.Interface.Comment != "uplink" || first.Interface.Filter != "tcp" || first.Interface.TimestampOffset != 3 {
+		t.Fatalf("first interface metadata lost: %+v", first.Interface)
+	}
+	if second.LinkType != uint32(layers.LinkTypeRaw) || second.Interface.Name != "raw0" || second.InterfaceID != 1 {
+		t.Fatalf("second interface metadata lost: %+v", second)
+	}
+
+	var output bytes.Buffer
+	out, err := NewWriterFormat(&output, Header{Format: FormatPCAPNG, Network: uint32(layers.LinkTypeEthernet)}, FormatPCAPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Write(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Write(second); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check, err := NewAutoReader(bytes.NewReader(output.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, wantName := range []string{"eth0", "raw0"} {
+		rec, err := check.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rec.Interface.Name != wantName {
+			t.Fatalf("output interface %d name = %q, want %q", i, rec.Interface.Name, wantName)
+		}
+		if i == 0 && !rec.Timestamp.Equal(first.Timestamp) {
+			t.Fatalf("timestamp after interface offset round-trip = %v, want %v", rec.Timestamp, first.Timestamp)
+		}
+	}
+}
+
+func TestPCAPOutputRejectsMismatchedLinkType(t *testing.T) {
+	var output bytes.Buffer
+	w, err := NewWriter(&output, DefaultHeader(uint32(layers.LinkTypeEthernet)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = w.Write(&Record{LinkType: uint32(layers.LinkTypeRaw), CapturedLength: 1, OriginalLength: 1, Data: []byte{1}})
+	if !errors.Is(err, ErrLinkTypeMismatch) {
+		t.Fatalf("write error = %v, want link-type mismatch", err)
+	}
+}
+
+func TestEmptyPCAPNGOutputIsValid(t *testing.T) {
+	var output bytes.Buffer
+	w, err := NewWriterFormat(&output, Header{Network: uint32(layers.LinkTypeEthernet)}, FormatPCAPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pcapgo.NewNgReader(bytes.NewReader(output.Bytes()), pcapgo.DefaultNgReaderOptions); err != nil {
+		t.Fatalf("empty output is not valid PCAPNG: %v", err)
+	}
+}
+
+func TestPCAPNGMultipleSectionsKeepRepeatedInterfaceIDsDistinct(t *testing.T) {
+	makeSection := func(name string, timestamp int64, packet []byte) []byte {
+		t.Helper()
+		var section bytes.Buffer
+		writer, err := pcapgo.NewNgWriterInterface(&section, pcapgo.NgInterface{
+			Name: name, LinkType: layers.LinkTypeEthernet, SnapLength: 128,
+		}, pcapgo.DefaultNgWriterOptions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.WritePacket(gopacket.CaptureInfo{Timestamp: time.Unix(timestamp, 0), CaptureLength: len(packet), Length: len(packet)}, packet); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		return append([]byte(nil), section.Bytes()...)
+	}
+	packetA := []byte{0, 1, 2, 3}
+	packetB := []byte{4, 5, 6, 7}
+	inputBytes := append(makeSection("section-zero", 10, packetA), makeSection("section-one", 20, packetB)...)
+	input, err := NewAutoReader(bytes.NewReader(inputBytes))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := input.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := input.Next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.SectionID != 0 || second.SectionID != 1 || first.InterfaceID != 0 || second.InterfaceID != 0 {
+		t.Fatalf("section/interface IDs = (%d,%d), (%d,%d); want (0,0), (1,0)", first.SectionID, first.InterfaceID, second.SectionID, second.InterfaceID)
+	}
+
+	var outputBytes bytes.Buffer
+	output, err := NewWriterFormat(&outputBytes, input.Header(), FormatPCAPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := output.Write(first); err != nil {
+		t.Fatal(err)
+	}
+	if err := output.Write(second); err != nil {
+		t.Fatal(err)
+	}
+	if err := output.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	outputReader, err := NewAutoReader(bytes.NewReader(outputBytes.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []struct {
+		name string
+		data []byte
+	}{{"section-zero", packetA}, {"section-one", packetB}} {
+		record, err := outputReader.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if record.Interface.Name != want.name || !bytes.Equal(record.Data, want.data) {
+			t.Fatalf("output record %d = interface %q data %v, want %q data %v", i, record.Interface.Name, record.Data, want.name, want.data)
+		}
 	}
 }

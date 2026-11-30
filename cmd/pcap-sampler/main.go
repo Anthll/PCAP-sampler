@@ -5,10 +5,25 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"runtime/debug"
 
-	"github.com/Anthll/PCAP-sampler/internal/cli"
-	"github.com/Anthll/PCAP-sampler/internal/sampler"
+	"github.com/Kopupugal/PCAP-sampler/internal/cli"
+	"github.com/Kopupugal/PCAP-sampler/internal/sampler"
 )
+
+// Set at release build time with -ldflags '-X main.version=<version>'.
+var version = "dev"
+
+func buildVersion() string {
+	if version != "dev" {
+		return version
+	}
+	info, ok := debug.ReadBuildInfo()
+	if ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return version
+}
 
 func main() {
 	cfg, err := cli.Parse(os.Args[1:], os.Stderr)
@@ -18,6 +33,10 @@ func main() {
 		}
 		fmt.Fprintf(os.Stderr, "pcap-sampler: %v\n", err)
 		os.Exit(2)
+	}
+	if cfg.Version {
+		fmt.Printf("pcap-sampler %s\n", buildVersion())
+		return
 	}
 
 	if err := sampler.Run(cfg); err != nil {

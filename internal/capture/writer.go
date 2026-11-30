@@ -59,11 +59,10 @@ func NewWriter(w io.Writer, hdr Header) (Writer, error) {
 // NewWriterFormat creates a writer without taking ownership of w.
 func NewWriterFormat(w io.Writer, hdr Header, format Format) (Writer, error) {
 	if format == FormatPCAPNG {
-		ng, err := pcapgo.NewNgWriter(w, layers.LinkType(hdr.Network))
-		if err != nil {
-			return nil, err
-		}
-		return &pcapngWriter{w: ng, interfaces: map[uint32]int{0: 0}}, nil
+		return &pcapngWriter{raw: w, hdr: hdr, interfaces: make(map[interfaceKey]int)}, nil
+	}
+	if format != FormatPCAP {
+		return nil, fmt.Errorf("%w: output %s", ErrUnsupported, format)
 	}
 	if hdr.ByteOrder == nil {
 		hdr.ByteOrder = binary.LittleEndian
@@ -101,11 +100,17 @@ func (p *pcapWriter) Write(rec *Record) error {
 	if rec == nil {
 		return fmt.Errorf("%w: nil record", ErrInvalidRecord)
 	}
+	if rec.LinkType != p.hdr.Network {
+		return fmt.Errorf("%w: PCAP output link type %d, packet link type %d", ErrLinkTypeMismatch, p.hdr.Network, rec.LinkType)
+	}
+	if uint32(len(rec.Data)) < rec.CapturedLength {
+		return fmt.Errorf("%w: captured length %d exceeds data length %d", ErrInvalidRecord, rec.CapturedLength, len(rec.Data))
+	}
+	if rec.OriginalLength < rec.CapturedLength {
+		return fmt.Errorf("%w: original length %d is smaller than captured length %d", ErrInvalidRecord, rec.OriginalLength, rec.CapturedLength)
+	}
 	data := rec.Data
 	incl := rec.CapturedLength
-	if uint32(len(data)) < incl {
-		incl = uint32(len(data))
-	}
 	if incl > p.hdr.SnapLen && p.hdr.SnapLen > 0 {
 		incl = p.hdr.SnapLen
 		data = data[:incl]
@@ -126,10 +131,6 @@ func (p *pcapWriter) Write(rec *Record) error {
 	}
 
 	orig := rec.OriginalLength
-	if orig < incl {
-		orig = incl
-	}
-
 	var hdr [16]byte
 	p.order.PutUint32(hdr[0:4], sec)
 	p.order.PutUint32(hdr[4:8], frac)
@@ -152,39 +153,112 @@ func (p *pcapWriter) Close() error {
 func (p *pcapWriter) Flush() error { return nil }
 
 type pcapngWriter struct {
+	raw        io.Writer
 	w          *pcapgo.NgWriter
 	closer     io.Closer
-	interfaces map[uint32]int
+	hdr        Header
+	interfaces map[interfaceKey]int
+}
+
+type interfaceKey struct {
+	sectionID   uint32
+	interfaceID uint32
 }
 
 func (p *pcapngWriter) Write(rec *Record) error {
 	if rec == nil {
 		return fmt.Errorf("%w: nil record", ErrInvalidRecord)
 	}
-	interfaceID, ok := p.interfaces[rec.InterfaceID]
+	if uint32(len(rec.Data)) < rec.CapturedLength {
+		return fmt.Errorf("%w: captured length %d exceeds data length %d", ErrInvalidRecord, rec.CapturedLength, len(rec.Data))
+	}
+	if rec.OriginalLength < rec.CapturedLength {
+		return fmt.Errorf("%w: original length %d is smaller than captured length %d", ErrInvalidRecord, rec.OriginalLength, rec.CapturedLength)
+	}
+	key := interfaceKey{sectionID: rec.SectionID, interfaceID: rec.InterfaceID}
+	interfaceID, ok := p.interfaces[key]
 	if !ok {
-		id, err := p.w.AddInterface(pcapgo.NgInterface{
-			LinkType:   layers.LinkType(rec.LinkType),
-			SnapLength: rec.CapturedLength,
-		})
-		if err != nil {
-			return err
+		intf := ngInterfaceFromRecord(rec, p.hdr.SnapLen)
+		if p.w == nil {
+			ng, err := pcapgo.NewNgWriterInterface(p.raw, intf, pcapgo.DefaultNgWriterOptions)
+			if err != nil {
+				return err
+			}
+			p.w = ng
+			interfaceID = 0
+		} else {
+			id, err := p.w.AddInterface(intf)
+			if err != nil {
+				return err
+			}
+			interfaceID = id
 		}
-		interfaceID = id
-		p.interfaces[rec.InterfaceID] = id
+		p.interfaces[key] = interfaceID
 	}
 	n := minInt(int(rec.CapturedLength), len(rec.Data))
+	timestamp := rec.Timestamp
+	if rec.Interface.TimestampOffset > uint64(^uint64(0)>>1) {
+		return fmt.Errorf("%w: timestamp offset %d exceeds supported range", ErrInvalidRecord, rec.Interface.TimestampOffset)
+	}
+	if rec.Interface.TimestampOffset > 0 {
+		offset := int64(rec.Interface.TimestampOffset)
+		seconds := timestamp.Unix()
+		if seconds < (-1<<63)+offset {
+			return fmt.Errorf("%w: timestamp offset underflows packet timestamp", ErrInvalidRecord)
+		}
+		timestamp = time.Unix(seconds-offset, int64(timestamp.Nanosecond())).UTC()
+	}
 	return p.w.WritePacket(gopacket.CaptureInfo{
-		Timestamp:      rec.Timestamp,
+		Timestamp:      timestamp,
 		CaptureLength:  n,
 		Length:         int(rec.OriginalLength),
 		InterfaceIndex: interfaceID,
 	}, rec.Data[:n])
 }
 
-func (p *pcapngWriter) Flush() error { return p.w.Flush() }
+func ngInterfaceFromRecord(rec *Record, defaultSnapLength uint32) pcapgo.NgInterface {
+	info := rec.Interface
+	linkType := rec.LinkType
+	snapLength := uint32(0)
+	if info.Valid {
+		linkType = info.LinkType
+		snapLength = info.SnapLength
+	} else {
+		snapLength = defaultSnapLength
+		if snapLength == 0 {
+			snapLength = rec.CapturedLength
+		}
+	}
+	return pcapgo.NgInterface{
+		Name: info.Name, Comment: info.Comment, Description: info.Description,
+		Filter: info.Filter, OS: info.OS, TimestampOffset: info.TimestampOffset,
+		LinkType: layers.LinkType(linkType), SnapLength: snapLength,
+	}
+}
+
+func (p *pcapngWriter) ensureWriter() error {
+	if p.w != nil {
+		return nil
+	}
+	ng, err := pcapgo.NewNgWriter(p.raw, layers.LinkType(p.hdr.Network))
+	if err != nil {
+		return err
+	}
+	p.w = ng
+	return nil
+}
+
+func (p *pcapngWriter) Flush() error {
+	if err := p.ensureWriter(); err != nil {
+		return err
+	}
+	return p.w.Flush()
+}
 
 func (p *pcapngWriter) Close() error {
+	if err := p.ensureWriter(); err != nil {
+		return err
+	}
 	if err := p.w.Flush(); err != nil {
 		return err
 	}

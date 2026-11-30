@@ -42,16 +42,25 @@ func NewWriter(path string) (*Writer, error) {
 
 // WriteFlow records or updates a row. The first column is the flow ID.
 func (w *Writer) WriteFlow(row []string) error {
+	if err := w.UpdateFlow(row); err != nil {
+		return err
+	}
+	return w.Flush()
+}
+
+// UpdateFlow updates the in-memory snapshot without performing disk I/O.
+// Call Flush periodically and at process termination.
+func (w *Writer) UpdateFlow(row []string) error {
 	if w == nil || len(row) == 0 {
 		return errors.New("report: empty flow row")
 	}
 	w.rows[row[0]] = append([]string(nil), row...)
-	return w.Flush()
+	return nil
 }
 
 // WriteSummary writes global counters as a reserved summary row.
-func (w *Writer) WriteSummary(seen, saved, dropped uint64) error {
-	row := []string{"__summary__", "summary", "", "", "", "", "", fmt.Sprint(seen), fmt.Sprint(saved), "0", "false", fmt.Sprint(dropped)}
+func (w *Writer) WriteSummary(seen, saved, discarded, dropped uint64) error {
+	row := []string{"__summary__", "summary", "", "", "", "", "", fmt.Sprint(seen), fmt.Sprint(saved), fmt.Sprint(discarded), "false", fmt.Sprint(dropped)}
 	return w.WriteFlow(row)
 }
 

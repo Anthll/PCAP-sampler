@@ -19,6 +19,7 @@ var (
 	ErrInvalidLimit  = errors.New("--limit must be greater than 0")
 	ErrInvalidFormat = errors.New("--output-format must be pcap or pcapng")
 	ErrSamePath      = errors.New("--input and --output must not refer to the same file")
+	ErrReportPath    = errors.New("--report must not refer to the input or output file")
 )
 
 // Config holds command-line options for pcap-sampler.
@@ -28,6 +29,7 @@ type Config struct {
 	Report       string
 	Limit        int
 	OutputFormat string
+	Version      bool
 }
 
 // Parse reads flags from args. When args is nil, os.Args[1:] is used.
@@ -48,6 +50,7 @@ func Parse(args []string, output io.Writer) (Config, error) {
 	fs.StringVar(&cfg.Report, "report", "", "CSV report output path")
 	fs.IntVar(&cfg.Limit, "limit", DefaultLimit, "maximum retained packets per flow")
 	fs.StringVar(&cfg.OutputFormat, "output-format", "pcapng", "output capture format: pcapng or pcap")
+	fs.BoolVar(&cfg.Version, "version", false, "print version and exit")
 
 	fs.Usage = func() {
 		fmt.Fprintf(output, "Usage of pcap-sampler:\n")
@@ -57,6 +60,10 @@ func Parse(args []string, output io.Writer) (Config, error) {
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
+	}
+	cfg.OutputFormat = strings.ToLower(strings.TrimSpace(cfg.OutputFormat))
+	if cfg.Version {
+		return cfg, nil
 	}
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err
@@ -85,6 +92,9 @@ func (c Config) Validate() error {
 	if sameFile(c.Input, c.Output) {
 		return ErrSamePath
 	}
+	if sameFile(c.Input, c.Report) || sameFile(c.Output, c.Report) {
+		return ErrReportPath
+	}
 	return nil
 }
 
@@ -97,5 +107,10 @@ func sameFile(input, output string) bool {
 	if err1 != nil || err2 != nil {
 		return input == output
 	}
-	return in == out
+	if in == out {
+		return true
+	}
+	inputInfo, inputErr := os.Stat(in)
+	outputInfo, outputErr := os.Stat(out)
+	return inputErr == nil && outputErr == nil && os.SameFile(inputInfo, outputInfo)
 }

@@ -23,6 +23,16 @@ func TestParseValidFlags(t *testing.T) {
 	}
 }
 
+func TestParseNormalizesOutputFormat(t *testing.T) {
+	cfg, err := Parse([]string{"--input", "in.pcap", "--output", "out.pcap", "--report", "flows.csv", "--output-format", " PCAP "}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.OutputFormat != "pcap" {
+		t.Fatalf("output format = %q, want normalized pcap", cfg.OutputFormat)
+	}
+}
+
 func TestParseDefaultLimit(t *testing.T) {
 	cfg, err := Parse([]string{
 		"--input", "-",
@@ -48,6 +58,16 @@ func TestParseHelp(t *testing.T) {
 	}
 }
 
+func TestParseVersionWithoutRequiredPaths(t *testing.T) {
+	cfg, err := Parse([]string{"--version"}, &bytes.Buffer{})
+	if err != nil {
+		t.Fatalf("Parse --version: %v", err)
+	}
+	if !cfg.Version {
+		t.Fatal("Version flag was not set")
+	}
+}
+
 func TestParseValidationErrors(t *testing.T) {
 	cases := []struct {
 		name string
@@ -59,6 +79,7 @@ func TestParseValidationErrors(t *testing.T) {
 		{name: "missing report", args: []string{"--input", "i", "--output", "o"}, want: ErrMissingReport},
 		{name: "zero limit", args: []string{"--input", "i", "--output", "o", "--report", "r", "--limit", "0"}, want: ErrInvalidLimit},
 		{name: "same path", args: []string{"--input", "same.pcap", "--output", "same.pcap", "--report", "r"}, want: ErrSamePath},
+		{name: "report conflicts with output", args: []string{"--input", "i", "--output", "same", "--report", "same"}, want: ErrReportPath},
 	}
 
 	for _, tc := range cases {
