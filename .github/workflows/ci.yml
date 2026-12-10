@@ -33,7 +33,13 @@ jobs:
         run: go mod verify
       - name: Check formatting
         shell: bash
-        run: test -z "$(gofmt -l $(git ls-files '*.go'))"
+        run: |
+          while IFS= read -r -d '' file; do
+            if ! diff -u <(tr -d '\r' < "$file") <(tr -d '\r' < "$file" | gofmt); then
+              echo "Go formatting check failed: $file" >&2
+              exit 1
+            fi
+          done < <(git ls-files -z '*.go')
       - name: Test
         run: go test -count=1 ./...
       - name: Vet
