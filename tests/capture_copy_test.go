@@ -11,6 +11,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
 	"github.com/google/gopacket/pcapgo"
 )
 
